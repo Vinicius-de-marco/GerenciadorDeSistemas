@@ -12,6 +12,7 @@ que a tela mostra para o usuário.
 
 import re
 import sqlite3
+from datetime import date
 
 import db
 
@@ -117,15 +118,16 @@ def editar_pessoa(pessoa_id, nome, email, area, status):
 # NOTEBOOKS
 # =============================================================================
 
-def listar_notebooks(busca="", status=None):
+def listar_notebooks(busca="", status=None, pessoa_id=None):
     """Lista notebooks com o nome do responsável.
 
     busca: parte do patrimônio, serial, modelo ou nome/e-mail da pessoa.
     status: lista de status para mostrar (ex.: ["Disponível", "Em uso"]); None = todos.
+    pessoa_id: só os notebooks que estão com essa pessoa.
     """
     sql = """
         SELECT n.id, n.patrimonio, n.serial, n.modelo, n.status,
-               p.nome AS pessoa_nome, p.email AS pessoa_email,
+               p.nome AS pessoa_nome, p.email AS pessoa_email, p.area AS pessoa_area,
                n.eth_usuario, n.eth_data_conferencia, n.observacoes
           FROM notebooks n
           LEFT JOIN pessoas p ON p.id = n.pessoa_id
@@ -141,6 +143,9 @@ def listar_notebooks(busca="", status=None):
             parametros[f"s{i}"] = valor
             nomes.append(f":s{i}")
         sql += f" AND n.status IN ({', '.join(nomes)})"
+    if pessoa_id is not None:
+        sql += " AND n.pessoa_id = :pessoa"
+        parametros["pessoa"] = pessoa_id
     sql += " ORDER BY n.patrimonio"
     with db.transacao() as conexao:
         return [dict(linha) for linha in conexao.execute(sql, parametros)]
@@ -271,6 +276,49 @@ def historico_do_notebook(notebook_id):
                 ORDER BY id DESC""",
             (notebook_id,),
         )]
+
+
+# =============================================================================
+# CONFERÊNCIA ETH
+# =============================================================================
+
+def eth_confere(eth_usuario, pessoa_nome, pessoa_email):
+    """O usuário visto na ETH é o responsável cadastrado?
+
+    Aceita o e-mail inteiro, só a parte antes do @ (ex.: maria.silva) ou o nome,
+    sem diferença de maiúsculas/minúsculas.
+    Retorna True (confere), False (diferente) ou None (nada para comparar).
+    """
+    eth = (_limpar(eth_usuario) or "").lower()
+    if not eth:
+        return None
+    if not pessoa_email:
+        return False  # alguém logado num notebook sem responsável cadastrado
+    email = pessoa_email.lower()
+    aceitos = {email, email.split("@")[0], (pessoa_nome or "").strip().lower()}
+    # Algumas telas mostram "DOMINIO\usuario": compara só a parte depois da barra
+    return eth.split("\\")[-1] in aceitos
+
+
+def registrar_conferencia_eth(conferencias, data=None):
+    """Grava a conferência de vários notebooks de uma vez.
+
+    conferencias: lista de (notebook_id, usuario_visto_na_eth).
+    Cada notebook recebe o usuário e a data da conferência (hoje, se data=None),
+    e ganha uma linha no histórico. Retorna quantos foram gravados.
+    """
+    data = data or date.today().isoformat()
+    with db.transacao() as conexao:
+        for notebook_id, eth_usuario in conferencias:
+            notebook = _buscar_notebook(conexao, notebook_id)
+            eth_usuario = _limpar(eth_usuario)
+            conexao.execute(
+                "UPDATE notebooks SET eth_usuario = ?, eth_data_conferencia = ? WHERE id = ?",
+                (eth_usuario, data, notebook_id),
+            )
+            _registrar_historico(conexao, notebook_id, "conferência ETH",
+                                 notebook["eth_usuario"], eth_usuario or "(ninguém logado)")
+    return len(conferencias)
 
 
 # =============================================================================

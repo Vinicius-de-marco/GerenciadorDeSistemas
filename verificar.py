@@ -205,6 +205,31 @@ except Exception:
 confere(not apagou, "o banco recusa apagar movimentações")
 
 # =============================================================================
+print("\nBusca rápida e conferência ETH")
+
+confere(regras.eth_confere("ana@exemplo.com", "Ana Teste", "ana@exemplo.com") is True, "ETH: e-mail igual confere")
+confere(regras.eth_confere("ANA", "Ana Teste", "ana@exemplo.com") is True, "ETH: usuário antes do @ confere")
+confere(regras.eth_confere("empresa\\ana", "Ana Teste", "ana@exemplo.com") is True, "ETH: DOMINIO\\usuario confere")
+confere(regras.eth_confere("ana teste", "Ana Teste", "ana@exemplo.com") is True, "ETH: nome confere")
+confere(regras.eth_confere("bruno", "Ana Teste", "ana@exemplo.com") is False, "ETH: outra pessoa = diferente")
+confere(regras.eth_confere("bruno", None, None) is False, "ETH: logado em notebook sem responsável = diferente")
+confere(regras.eth_confere("  ", "Ana Teste", "ana@exemplo.com") is None, "ETH: vazio = nada para comparar")
+
+pat2 = notebook("PAT-002")
+regras.atribuir_notebook(pat2["id"], ana["id"])
+confere([n["patrimonio"] for n in regras.listar_notebooks(pessoa_id=ana["id"])] == ["PAT-002"],
+        "notebooks da Ana: só o PAT-002")
+
+total = regras.registrar_conferencia_eth([(pat2["id"], " ana "), (notebook("PAT-003")["id"], "")],
+                                         data="2026-12-01")
+pat2 = notebook("PAT-002")
+confere(total == 2 and pat2["eth_usuario"] == "ana" and pat2["eth_data_conferencia"] == "2026-12-01",
+        "conferência grava usuário (sem espaços) e data")
+confere(notebook("PAT-003")["eth_usuario"] is None, "conferência com usuário vazio grava 'ninguém'")
+confere(regras.historico_do_notebook(pat2["id"])[0]["campo"] == "conferência ETH",
+        "conferência entra no histórico")
+
+# =============================================================================
 print("\nTelas (abre cada uma e procura erros)")
 from streamlit.testing.v1 import AppTest  # noqa: E402
 

@@ -33,12 +33,15 @@ filtro_status = coluna_status.multiselect(
 notebooks = regras.listar_notebooks(busca, filtro_status or None)
 
 if notebooks:
-    tabela = pd.DataFrame(notebooks)[[
+    tabela = pd.DataFrame(notebooks)
+    tabela["conferido"] = tabela["eth_data_conferencia"].map(ui.data_br)
+    tabela["situacao_eth"] = [ui.situacao_eth(n) for n in notebooks]
+    tabela = tabela[[
         "patrimonio", "serial", "modelo", "status",
-        "pessoa_nome", "eth_usuario", "eth_data_conferencia", "observacoes",
+        "pessoa_nome", "eth_usuario", "conferido", "situacao_eth", "observacoes",
     ]]
-    tabela.columns = ["Patrimônio", "Serial", "Modelo", "Status",
-                      "Responsável", "Usuário na ETH", "Conferido em", "Observações"]
+    tabela.columns = ["Patrimônio", "Serial", "Modelo", "Status", "Responsável",
+                      "Usuário na ETH", "Conferido em", "ETH", "Observações"]
     st.dataframe(tabela, hide_index=True)
     st.caption(f"{len(notebooks)} notebook(s)")
 else:

@@ -7,9 +7,11 @@ ui.py - Pedacinhos de tela que todas as páginas usam.
     para que as tabelas já apareçam atualizadas.
 """
 
+import pandas as pd
 import streamlit as st
 
 import db
+import regras
 
 
 def iniciar_pagina(titulo, icone="💻"):
@@ -54,6 +56,27 @@ def sucesso_e_recarregar(mensagem, limpar=None):
 def texto(valor):
     """Mostra '—' no lugar de valores vazios."""
     return valor if valor not in (None, "") else "—"
+
+
+def data_br(data_iso):
+    """'2026-12-03' -> '03/12/2026' (vazio vira '—').
+
+    Dentro de tabelas do pandas, um valor vazio vira NaN ("não é número"),
+    por isso o pd.isna.
+    """
+    if data_iso is None or pd.isna(data_iso) or data_iso == "":
+        return "—"
+    ano, mes, dia = str(data_iso)[:10].split("-")
+    return f"{dia}/{mes}/{ano}"
+
+
+def situacao_eth(notebook):
+    """Compara o usuário visto na ETH com o responsável cadastrado."""
+    confere = regras.eth_confere(notebook["eth_usuario"], notebook["pessoa_nome"],
+                                 notebook["pessoa_email"])
+    if confere is None:
+        return "—"
+    return "✅ Confere" if confere else "⚠️ Diferente do responsável"
 
 
 def rotulo_notebook(notebook):
