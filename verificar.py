@@ -230,6 +230,39 @@ confere(regras.historico_do_notebook(pat2["id"])[0]["campo"] == "conferência ET
         "conferência entra no histórico")
 
 # =============================================================================
+print("\nPágina inicial e exportação")
+from datetime import date  # noqa: E402
+
+contagem = regras.contagem_por_status()
+confere(contagem == {"Disponível": 0, "Em uso": 1, "Manutenção": 1, "Doação": 1, "Baixado": 0},
+        f"cards contam certo {contagem}")
+
+# Desliga a Ana (que tem o PAT-002 e periféricos) para aparecer nos alertas
+regras.editar_pessoa(ana["id"], "Ana Teste", "ana@exemplo.com", "Financeiro", "Desligado")
+avisos = regras.alertas(hoje=date(2026, 12, 3))
+confere([a["nome"] for a in avisos["desligados_com_equipamento"]] == ["Ana Teste"],
+        "alerta: Ana desligada com equipamento")
+confere(avisos["desligados_com_equipamento"][0]["notebooks"] == ["PAT-002"],
+        "alerta lista o notebook da Ana")
+confere(len(avisos["perifericos_abaixo_minimo"]) >= 1, "alerta: periférico abaixo do mínimo")
+confere(avisos["eth_diferente"] == [], "alerta: ETH 'ana' confere com a Ana (sem alerta)")
+confere(avisos["sem_conferencia"] == [], "conferido há 2 dias: sem alerta")
+avisos = regras.alertas(hoje=date(2027, 1, 15))
+confere([n["dias"] for n in avisos["sem_conferencia"]] == [45], "conferido há 45 dias: alerta")
+regras.registrar_conferencia_eth([(pat2["id"], "bruno")], data="2026-12-03")
+avisos = regras.alertas(hoje=date(2026, 12, 3))
+confere([n["patrimonio"] for n in avisos["eth_diferente"]] == ["PAT-002"], "alerta: ETH diferente")
+
+exportado = regras.dados_para_exportar()
+confere(set(exportado) == {"pessoas", "notebooks", "historico_notebooks", "perifericos", "movimentacoes"},
+        "exporta as 5 tabelas")
+colunas, linhas = exportado["notebooks"]
+confere("Patrimônio" in colunas and len(linhas) == 3, "CSV de notebooks com cabeçalho e 3 linhas")
+colunas, linhas = exportado["historico_notebooks"]
+confere(len(linhas) == sum(len(regras.historico_do_notebook(n["id"])) for n in regras.listar_notebooks()),
+        "CSV do histórico tem todas as linhas")
+
+# =============================================================================
 print("\nTelas (abre cada uma e procura erros)")
 from streamlit.testing.v1 import AppTest  # noqa: E402
 

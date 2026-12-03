@@ -577,3 +577,104 @@ def listar_movimentacoes(pessoa_id=None, limite=200):
     parametros.append(limite)
     with db.transacao() as conexao:
         return [dict(linha) for linha in conexao.execute(sql, parametros)]
+
+
+# =============================================================================
+# PÁGINA INICIAL (cards e alertas)
+# =============================================================================
+
+# Notebook em uso sem conferência na ETH há mais que isso aparece nos alertas
+DIAS_SEM_CONFERENCIA = 30
+
+
+def contagem_por_status():
+    """Quantos notebooks há em cada status. Ex.: {"Disponível": 3, "Em uso": 10, ...}"""
+    contagem = {status: 0 for status in db.STATUS_NOTEBOOK}
+    with db.transacao() as conexao:
+        for linha in conexao.execute("SELECT status, COUNT(*) AS total FROM notebooks GROUP BY status"):
+            contagem[linha["status"]] = linha["total"]
+    return contagem
+
+
+def alertas(hoje=None):
+    """Tudo o que precisa de atenção, separado por tipo.
+
+    Retorna um dicionário com 4 listas:
+      perifericos_abaixo_minimo, desligados_com_equipamento,
+      eth_diferente, sem_conferencia
+    """
+    hoje = hoje or date.today()
+    em_uso = listar_notebooks(status=["Em uso"])
+
+    desligados = []
+    for pessoa in listar_pessoas(status="Desligado"):
+        notebooks = [n["patrimonio"] for n in listar_notebooks(pessoa_id=pessoa["id"])]
+        itens = [f"{i['quantidade']}x {i['tipo']} {i['modelo']}" for i in itens_da_pessoa(pessoa["id"])]
+        if notebooks or itens:
+            desligados.append({"nome": pessoa["nome"], "email": pessoa["email"],
+                               "notebooks": notebooks, "itens": itens})
+
+    sem_conferencia = []
+    for n in em_uso:
+        if n["eth_data_conferencia"] is None:
+            sem_conferencia.append({**n, "dias": None})  # nunca conferido
+        else:
+            dias = (hoje - date.fromisoformat(n["eth_data_conferencia"])).days
+            if dias > DIAS_SEM_CONFERENCIA:
+                sem_conferencia.append({**n, "dias": dias})
+
+    return {
+        "perifericos_abaixo_minimo": [i for i in listar_perifericos() if i["abaixo_minimo"]],
+        "desligados_com_equipamento": desligados,
+        "eth_diferente": [n for n in em_uso
+                          if eth_confere(n["eth_usuario"], n["pessoa_nome"], n["pessoa_email"]) is False],
+        "sem_conferencia": sem_conferencia,
+    }
+
+
+# =============================================================================
+# EXPORTAÇÃO
+# =============================================================================
+
+# Uma consulta por arquivo CSV. Os nomes das colunas já saem em português.
+CONSULTAS_EXPORTACAO = {
+    "pessoas": """
+        SELECT nome AS "Nome", email AS "E-mail", area AS "Área", status AS "Status",
+               criado_em AS "Cadastrado em"
+          FROM pessoas ORDER BY nome""",
+    "notebooks": """
+        SELECT n.patrimonio AS "Patrimônio", n.serial AS "Serial", n.modelo AS "Modelo",
+               n.status AS "Status", p.nome AS "Responsável", p.email AS "E-mail do responsável",
+               n.eth_usuario AS "Usuário na ETH", n.eth_data_conferencia AS "Conferido em",
+               n.observacoes AS "Observações"
+          FROM notebooks n LEFT JOIN pessoas p ON p.id = n.pessoa_id
+         ORDER BY n.patrimonio""",
+    "historico_notebooks": """
+        SELECT h.data_hora AS "Data/hora", n.patrimonio AS "Patrimônio", h.campo AS "O que mudou",
+               h.valor_antigo AS "Antes", h.valor_novo AS "Depois", h.observacao AS "Observação"
+          FROM historico_notebooks h JOIN notebooks n ON n.id = h.notebook_id
+         ORDER BY h.id""",
+    "perifericos": """
+        SELECT caixa AS "Caixa", tipo AS "Tipo", modelo AS "Modelo",
+               quantidade AS "Quantidade", quantidade_minima AS "Mínimo"
+          FROM perifericos ORDER BY caixa, tipo, modelo""",
+    "movimentacoes": """
+        SELECT m.data_hora AS "Data/hora", m.tipo AS "Tipo", pe.tipo AS "Item", pe.modelo AS "Modelo",
+               pe.caixa AS "Caixa", m.quantidade AS "Quantidade", p.nome AS "Pessoa",
+               p.email AS "E-mail", m.chamado_jira AS "Jira", m.observacao AS "Observação"
+          FROM movimentacoes m
+          JOIN perifericos pe ON pe.id = m.periferico_id
+          LEFT JOIN pessoas p ON p.id = m.pessoa_id
+         ORDER BY m.id""",
+}
+
+
+def dados_para_exportar():
+    """Retorna {nome_do_arquivo: (colunas, linhas)} com TODOS os dados de cada tabela."""
+    resultado = {}
+    with db.transacao() as conexao:
+        for nome, sql in CONSULTAS_EXPORTACAO.items():
+            cursor = conexao.execute(sql)
+            colunas = [descricao[0] for descricao in cursor.description]
+            resultado[nome] = (colunas, [tuple(linha) for linha in cursor])
+    return resultado

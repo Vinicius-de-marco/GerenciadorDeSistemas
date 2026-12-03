@@ -3,26 +3,76 @@ app.py - Página inicial do app. É o arquivo que você roda:
 
     streamlit run app.py
 
-Nesta etapa ela só cria o banco e confirma que está tudo funcionando.
-Os cards e alertas entram na Etapa 5.
+Mostra:
+  - cards com quantos notebooks estão Disponíveis / Em uso / Manutenção / Doação;
+  - alertas do que precisa de atenção (periféricos abaixo do mínimo,
+    desligados com equipamento, ETH diferente, notebooks sem conferência).
+
 As outras telas ficam na pasta pages/ e aparecem sozinhas no menu lateral.
 """
 
+import pandas as pd
 import streamlit as st
 
-import db
+import regras
+import ui
 
-# Configuração da aba do navegador (tem que ser o primeiro comando do Streamlit)
-st.set_page_config(page_title="Inventário de TI", page_icon="💻", layout="wide")
+ui.iniciar_pagina("Inventário de TI", "💻")
 
-# Garante que o banco e as tabelas existem
-db.criar_banco()
+# ---------------------------------------------------------------- Cards
+contagem = regras.contagem_por_status()
+cards = [("🟢 Disponíveis", "Disponível"), ("👤 Em uso", "Em uso"),
+         ("🔧 Manutenção", "Manutenção"), ("🎁 Doação", "Doação")]
+for coluna, (titulo, status) in zip(st.columns(len(cards)), cards):
+    with coluna.container(border=True):
+        st.metric(titulo, contagem[status])
+st.caption(f"Baixados (fora do inventário): {contagem['Baixado']}  ·  "
+           "Detalhes na tela Notebooks.")
 
-st.title("💻 Inventário de TI")
-st.write("Controle de notebooks do armário e periféricos das caixas.")
+# ---------------------------------------------------------------- Alertas
+st.subheader("⚠️ Alertas")
+avisos = regras.alertas()
+total = sum(len(lista) for lista in avisos.values())
+if total == 0:
+    st.success("Nada precisa de atenção agora. 🎉")
 
-# Teste rápido: conta quantos periféricos iniciais foram criados
-with db.transacao() as conexao:
-    total = conexao.execute("SELECT COUNT(*) FROM perifericos").fetchone()[0]
+if avisos["perifericos_abaixo_minimo"]:
+    with st.container(border=True):
+        st.markdown(f"**🎧 Periféricos abaixo do mínimo ({len(avisos['perifericos_abaixo_minimo'])})**")
+        tabela = pd.DataFrame(avisos["perifericos_abaixo_minimo"])
+        tabela["faltam"] = tabela["quantidade_minima"] - tabela["quantidade"]
+        tabela = tabela[["caixa", "tipo", "modelo", "quantidade", "quantidade_minima", "faltam"]]
+        tabela.columns = ["Caixa", "Tipo", "Modelo", "Na caixa", "Mínimo", "Faltam"]
+        st.dataframe(tabela, hide_index=True)
 
-st.success(f"Banco pronto em `{db.CAMINHO_BANCO.name}`, com {total} periféricos cadastrados.")
+if avisos["desligados_com_equipamento"]:
+    with st.container(border=True):
+        st.markdown(f"**🚪 Pessoas desligadas que ainda têm equipamento "
+                    f"({len(avisos['desligados_com_equipamento'])})**")
+        for pessoa in avisos["desligados_com_equipamento"]:
+            coisas = pessoa["notebooks"] + pessoa["itens"]
+            st.write(f"- **{pessoa['nome']}** ({pessoa['email']}): {', '.join(coisas)}")
+        st.caption("Registre as devoluções nas telas Notebooks e Periféricos.")
+
+if avisos["eth_diferente"]:
+    with st.container(border=True):
+        st.markdown(f"**🖥️ Usuário na ETH diferente do responsável ({len(avisos['eth_diferente'])})**")
+        tabela = pd.DataFrame(avisos["eth_diferente"])
+        tabela["conferido"] = tabela["eth_data_conferencia"].map(ui.data_br)
+        tabela = tabela[["patrimonio", "modelo", "pessoa_nome", "eth_usuario", "conferido"]]
+        tabela.columns = ["Patrimônio", "Modelo", "Responsável no app", "Usuário na ETH", "Conferido em"]
+        st.dataframe(tabela, hide_index=True)
+        st.caption("Confira quem está com o notebook e corrija na tela Notebooks "
+                   "(devolver e atribuir para a pessoa certa).")
+
+if avisos["sem_conferencia"]:
+    with st.container(border=True):
+        st.markdown(f"**📅 Notebooks em uso sem conferência na ETH há mais de "
+                    f"{regras.DIAS_SEM_CONFERENCIA} dias ({len(avisos['sem_conferencia'])})**")
+        tabela = pd.DataFrame(avisos["sem_conferencia"])
+        tabela["conferido"] = tabela["eth_data_conferencia"].map(ui.data_br)
+        tabela["dias"] = tabela["dias"].map(lambda d: "nunca conferido" if pd.isna(d) else f"{int(d)} dias")
+        tabela = tabela[["patrimonio", "modelo", "pessoa_nome", "conferido", "dias"]]
+        tabela.columns = ["Patrimônio", "Modelo", "Responsável", "Última conferência", "Há quanto tempo"]
+        st.dataframe(tabela, hide_index=True)
+        st.caption("Atualize na tela Conferência ETH.")
