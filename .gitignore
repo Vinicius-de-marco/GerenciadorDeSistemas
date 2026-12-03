@@ -1,0 +1,22 @@
+# --- Dados sensíveis (nomes e e-mails de funcionários) ---
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+exports/
+*.csv
+*.zip
+
+# --- Credenciais (Google e outras) ---
+credentials*.json
+service_account*.json
+token*.json
+client_secret*.json
+.streamlit/secrets.toml
+.env
+
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.pyc
