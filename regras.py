@@ -1,0 +1,272 @@
+"""
+regras.py - As regras de negócio do inventário.
+
+As telas (pasta pages/) NÃO escrevem SQL: elas chamam as funções daqui.
+Assim, regras como "toda mudança de notebook gera histórico" ficam
+em um lugar só, e é impossível uma tela esquecer de cumprir.
+
+Quando algo não é permitido (ex.: atribuir notebook que está em manutenção),
+as funções levantam ErroRegra com uma mensagem em português,
+que a tela mostra para o usuário.
+"""
+
+import sqlite3
+
+import db
+
+
+class ErroRegra(Exception):
+    """Erro "esperado": algo que o usuário tentou e não é permitido."""
+
+
+def _limpar(texto):
+    """Tira espaços das pontas e transforma texto vazio em None (NULL no banco)."""
+    if texto is None:
+        return None
+    texto = str(texto).strip()
+    return texto or None
+
+
+def _registrar_historico(conexao, notebook_id, campo, antigo, novo, observacao=None):
+    """Grava uma linha no histórico do notebook (nunca apagada)."""
+    conexao.execute(
+        """INSERT INTO historico_notebooks
+               (notebook_id, campo, valor_antigo, valor_novo, observacao)
+           VALUES (?, ?, ?, ?, ?)""",
+        (notebook_id, campo, antigo, novo, _limpar(observacao)),
+    )
+
+
+def _buscar_notebook(conexao, notebook_id):
+    """Busca um notebook pelo id, já com o nome do responsável."""
+    linha = conexao.execute(
+        """SELECT n.*, p.nome AS pessoa_nome
+             FROM notebooks n
+             LEFT JOIN pessoas p ON p.id = n.pessoa_id
+            WHERE n.id = ?""",
+        (notebook_id,),
+    ).fetchone()
+    if linha is None:
+        raise ErroRegra("Notebook não encontrado.")
+    return linha
+
+
+# =============================================================================
+# PESSOAS
+# =============================================================================
+
+def listar_pessoas(busca="", status=None):
+    """Lista pessoas, com quantos notebooks cada uma tem agora.
+
+    busca: parte do nome, e-mail ou área.
+    status: "Ativo", "Desligado" ou None (todas).
+    """
+    sql = """
+        SELECT p.id, p.nome, p.email, p.area, p.status,
+               (SELECT COUNT(*) FROM notebooks n WHERE n.pessoa_id = p.id) AS notebooks
+          FROM pessoas p
+         WHERE (p.nome LIKE :b OR p.email LIKE :b OR IFNULL(p.area, '') LIKE :b)
+    """
+    parametros = {"b": f"%{busca.strip()}%"}
+    if status:
+        sql += " AND p.status = :status"
+        parametros["status"] = status
+    sql += " ORDER BY p.nome"
+    with db.transacao() as conexao:
+        return [dict(linha) for linha in conexao.execute(sql, parametros)]
+
+
+def _validar_pessoa(nome, email):
+    nome = _limpar(nome)
+    email = _limpar(email)
+    if not nome:
+        raise ErroRegra("Informe o nome.")
+    if not email or "@" not in email:
+        raise ErroRegra("Informe um e-mail válido.")
+    return nome, email.lower()
+
+
+def cadastrar_pessoa(nome, email, area):
+    nome, email = _validar_pessoa(nome, email)
+    try:
+        with db.transacao() as conexao:
+            conexao.execute(
+                "INSERT INTO pessoas (nome, email, area) VALUES (?, ?, ?)",
+                (nome, email, _limpar(area)),
+            )
+    except sqlite3.IntegrityError:
+        raise ErroRegra(f"Já existe uma pessoa com o e-mail {email}.")
+
+
+def editar_pessoa(pessoa_id, nome, email, area, status):
+    nome, email = _validar_pessoa(nome, email)
+    if status not in db.STATUS_PESSOA:
+        raise ErroRegra("Status de pessoa inválido.")
+    try:
+        with db.transacao() as conexao:
+            conexao.execute(
+                "UPDATE pessoas SET nome = ?, email = ?, area = ?, status = ? WHERE id = ?",
+                (nome, email, _limpar(area), status, pessoa_id),
+            )
+    except sqlite3.IntegrityError:
+        raise ErroRegra(f"Já existe outra pessoa com o e-mail {email}.")
+
+
+# =============================================================================
+# NOTEBOOKS
+# =============================================================================
+
+def listar_notebooks(busca="", status=None):
+    """Lista notebooks com o nome do responsável.
+
+    busca: parte do patrimônio, serial, modelo ou nome/e-mail da pessoa.
+    status: lista de status para mostrar (ex.: ["Disponível", "Em uso"]); None = todos.
+    """
+    sql = """
+        SELECT n.id, n.patrimonio, n.serial, n.modelo, n.status,
+               p.nome AS pessoa_nome, p.email AS pessoa_email,
+               n.eth_usuario, n.eth_data_conferencia, n.observacoes
+          FROM notebooks n
+          LEFT JOIN pessoas p ON p.id = n.pessoa_id
+         WHERE (n.patrimonio LIKE :b
+                OR IFNULL(n.serial, '') LIKE :b OR IFNULL(n.modelo, '') LIKE :b
+                OR IFNULL(p.nome, '') LIKE :b OR IFNULL(p.email, '') LIKE :b)
+    """
+    parametros = {"b": f"%{busca.strip()}%"}
+    if status:
+        # Monta "n.status IN (:s0, :s1, ...)" com um parâmetro para cada status
+        nomes = []
+        for i, valor in enumerate(status):
+            parametros[f"s{i}"] = valor
+            nomes.append(f":s{i}")
+        sql += f" AND n.status IN ({', '.join(nomes)})"
+    sql += " ORDER BY n.patrimonio"
+    with db.transacao() as conexao:
+        return [dict(linha) for linha in conexao.execute(sql, parametros)]
+
+
+def cadastrar_notebook(patrimonio, serial, modelo, status, observacoes):
+    """Cadastra um notebook novo. Para colocá-lo "Em uso", use atribuir_notebook depois."""
+    patrimonio = _limpar(patrimonio)
+    if not patrimonio:
+        raise ErroRegra("Informe o patrimônio.")
+    if status == "Em uso":
+        raise ErroRegra("Cadastre como Disponível e depois use 'Atribuir' para escolher a pessoa.")
+    if status not in db.STATUS_NOTEBOOK:
+        raise ErroRegra("Status inválido.")
+    try:
+        with db.transacao() as conexao:
+            cursor = conexao.execute(
+                """INSERT INTO notebooks (patrimonio, serial, modelo, status, observacoes)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (patrimonio, _limpar(serial), _limpar(modelo), status, _limpar(observacoes)),
+            )
+            _registrar_historico(conexao, cursor.lastrowid, "cadastro", None, status)
+    except sqlite3.IntegrityError:
+        raise ErroRegra(f"Já existe um notebook com o patrimônio {patrimonio}.")
+
+
+# Campos que podem ser editados pela tela "Editar" (status e responsável têm ações próprias)
+CAMPOS_EDITAVEIS = {
+    "patrimonio": "patrimônio",
+    "serial": "serial",
+    "modelo": "modelo",
+    "observacoes": "observações",
+}
+
+
+def editar_notebook(notebook_id, **novos_valores):
+    """Edita os dados cadastrais. Cada campo que mudou vira uma linha no histórico.
+
+    Exemplo: editar_notebook(3, modelo="Dell 5420", observacoes="tela riscada")
+    """
+    novos_valores = {campo: _limpar(valor) for campo, valor in novos_valores.items()
+                     if campo in CAMPOS_EDITAVEIS}
+    if "patrimonio" in novos_valores and not novos_valores["patrimonio"]:
+        raise ErroRegra("O patrimônio não pode ficar vazio.")
+    try:
+        with db.transacao() as conexao:
+            atual = _buscar_notebook(conexao, notebook_id)
+            mudou = False
+            for campo, novo in novos_valores.items():
+                if atual[campo] != novo:
+                    conexao.execute(f"UPDATE notebooks SET {campo} = ? WHERE id = ?",
+                                    (novo, notebook_id))
+                    _registrar_historico(conexao, notebook_id,
+                                         f"edição: {CAMPOS_EDITAVEIS[campo]}", atual[campo], novo)
+                    mudou = True
+            if not mudou:
+                raise ErroRegra("Nada foi alterado.")
+    except sqlite3.IntegrityError:
+        raise ErroRegra("Já existe outro notebook com esse patrimônio.")
+
+
+def atribuir_notebook(notebook_id, pessoa_id, observacao=None):
+    """Entrega um notebook Disponível para uma pessoa Ativa."""
+    with db.transacao() as conexao:
+        notebook = _buscar_notebook(conexao, notebook_id)
+        if notebook["status"] != "Disponível":
+            raise ErroRegra(f"Só é possível atribuir notebooks Disponíveis "
+                            f"(este está '{notebook['status']}').")
+        pessoa = conexao.execute("SELECT nome, status FROM pessoas WHERE id = ?",
+                                 (pessoa_id,)).fetchone()
+        if pessoa is None:
+            raise ErroRegra("Pessoa não encontrada.")
+        if pessoa["status"] != "Ativo":
+            raise ErroRegra(f"{pessoa['nome']} está desligado(a).")
+
+        conexao.execute("UPDATE notebooks SET status = 'Em uso', pessoa_id = ? WHERE id = ?",
+                        (pessoa_id, notebook_id))
+        _registrar_historico(conexao, notebook_id, "status", notebook["status"], "Em uso", observacao)
+        _registrar_historico(conexao, notebook_id, "responsável", None, pessoa["nome"], observacao)
+
+
+def devolver_notebook(notebook_id, observacao=None):
+    """Recebe o notebook de volta: tira o responsável e ele volta a ficar Disponível.
+
+    Se depois precisar mandar para manutenção ou doação, use mudar_status.
+    """
+    with db.transacao() as conexao:
+        notebook = _buscar_notebook(conexao, notebook_id)
+        if notebook["status"] != "Em uso":
+            raise ErroRegra("Este notebook não está em uso.")
+        conexao.execute("UPDATE notebooks SET status = 'Disponível', pessoa_id = NULL WHERE id = ?",
+                        (notebook_id,))
+        _registrar_historico(conexao, notebook_id, "responsável",
+                             notebook["pessoa_nome"], None, observacao)
+        _registrar_historico(conexao, notebook_id, "status", "Em uso", "Disponível", observacao)
+
+
+def mudar_status(notebook_id, novo_status, observacao=None):
+    """Muda o status (ex.: Disponível -> Manutenção).
+
+    Para colocar "Em uso" use atribuir_notebook (precisa de uma pessoa).
+    Se o notebook estava em uso, o responsável é retirado (igual à devolução).
+    """
+    if novo_status == "Em uso":
+        raise ErroRegra("Para colocar em uso, use 'Atribuir'.")
+    if novo_status not in db.STATUS_NOTEBOOK:
+        raise ErroRegra("Status inválido.")
+    with db.transacao() as conexao:
+        notebook = _buscar_notebook(conexao, notebook_id)
+        if notebook["status"] == novo_status:
+            raise ErroRegra(f"O notebook já está '{novo_status}'.")
+        if notebook["pessoa_id"] is not None:
+            _registrar_historico(conexao, notebook_id, "responsável",
+                                 notebook["pessoa_nome"], None, observacao)
+        conexao.execute("UPDATE notebooks SET status = ?, pessoa_id = NULL WHERE id = ?",
+                        (novo_status, notebook_id))
+        _registrar_historico(conexao, notebook_id, "status",
+                             notebook["status"], novo_status, observacao)
+
+
+def historico_do_notebook(notebook_id):
+    """Todas as mudanças de um notebook, da mais recente para a mais antiga."""
+    with db.transacao() as conexao:
+        return [dict(linha) for linha in conexao.execute(
+            """SELECT data_hora, campo, valor_antigo, valor_novo, observacao
+                 FROM historico_notebooks
+                WHERE notebook_id = ?
+                ORDER BY id DESC""",
+            (notebook_id,),
+        )]

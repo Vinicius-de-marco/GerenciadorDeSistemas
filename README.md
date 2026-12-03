@@ -37,6 +37,15 @@ streamlit run app.py
 
 O navegador abre em http://localhost:8501. Para parar, aperte `Ctrl+C` no terminal.
 
+## Testar se está tudo funcionando
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python verificar.py
+```
+
+Ele usa um banco temporário (o seu `inventario.db` não é alterado) e deve terminar com **TUDO OK**.
+
 ## Backup
 
 Todos os dados estão em `inventario.db`. Para fazer backup, copie esse arquivo para um lugar seguro (com o app fechado).

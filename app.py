@@ -22,7 +22,7 @@ st.title("💻 Inventário de TI")
 st.write("Controle de notebooks do armário e periféricos das caixas.")
 
 # Teste rápido: conta quantos periféricos iniciais foram criados
-with db.conectar() as conexao:
+with db.transacao() as conexao:
     total = conexao.execute("SELECT COUNT(*) FROM perifericos").fetchone()[0]
 
 st.success(f"Banco pronto em `{db.CAMINHO_BANCO.name}`, com {total} periféricos cadastrados.")

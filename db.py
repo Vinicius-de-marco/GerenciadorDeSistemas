@@ -11,6 +11,7 @@ Neste arquivo ficam:
 """
 
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 # Caminho do arquivo do banco: mesma pasta deste arquivo .py
@@ -18,6 +19,8 @@ CAMINHO_BANCO = Path(__file__).parent / "inventario.db"
 
 # Listas de valores permitidos (usadas nas telas e nas regras)
 STATUS_NOTEBOOK = ["Disponível", "Em uso", "Manutenção", "Doação", "Baixado"]
+# "Baixado" = saiu do inventário de vez (roubado, perdido, sem conserto, vendido...).
+# Fica escondido da lista por padrão, mas nunca é apagado.
 STATUS_PESSOA = ["Ativo", "Desligado"]
 CAIXAS = ["Onboarding", "Reposição"]
 TIPOS_MOVIMENTACAO = ["onboarding", "reposicao", "devolucao", "descarte", "ajuste"]
@@ -45,7 +48,6 @@ CREATE TABLE IF NOT EXISTS pessoas (
 
 CREATE TABLE IF NOT EXISTS notebooks (
     id                    INTEGER PRIMARY KEY AUTOINCREMENT,
-    numero_armario        TEXT UNIQUE,          -- opcional (pode ficar vazio)
     patrimonio            TEXT NOT NULL UNIQUE,
     serial                TEXT,
     modelo                TEXT,
@@ -123,12 +125,35 @@ def conectar(caminho=None):
     return conexao
 
 
+@contextmanager
+def transacao():
+    """Abre o banco, entrega a conexão e, no final:
+      - se tudo deu certo: salva (commit);
+      - se deu erro: desfaz tudo (rollback), para nada ficar pela metade;
+      - sempre fecha a conexão.
+
+    Uso:
+        with db.transacao() as conexao:
+            conexao.execute(...)
+    """
+    conexao = conectar()
+    try:
+        yield conexao
+        conexao.commit()
+    except Exception:
+        conexao.rollback()
+        raise
+    finally:
+        conexao.close()
+
+
 def criar_banco(caminho=None):
     """Cria as tabelas (se não existirem) e os periféricos iniciais.
 
     Pode ser chamada toda vez que o app abre: não apaga nada que já exista.
     """
-    with conectar(caminho) as conexao:
+    conexao = conectar(caminho)
+    try:
         conexao.executescript(SQL_TABELAS)
         for tipo, modelo in PERIFERICOS_INICIAIS:
             for caixa in CAIXAS:
@@ -137,3 +162,6 @@ def criar_banco(caminho=None):
                     "INSERT OR IGNORE INTO perifericos (tipo, modelo, caixa) VALUES (?, ?, ?)",
                     (tipo, modelo, caixa),
                 )
+        conexao.commit()
+    finally:
+        conexao.close()  # sempre fecha, mesmo se der erro
