@@ -116,6 +116,95 @@ except Exception:
 confere(not apagou, "o banco recusa apagar o histórico")
 
 # =============================================================================
+print("\nPeriféricos")
+
+
+def item(tipo, modelo, caixa):
+    """Busca um periférico de teste."""
+    return next(i for i in regras.listar_perifericos()
+                if (i["tipo"], i["modelo"], i["caixa"]) == (tipo, modelo, caixa))
+
+
+confere(len(regras.listar_perifericos()) == 8, "8 itens iniciais (4 itens x 2 caixas)")
+
+mk235 = item("Combo teclado+mouse", "Logitech MK235", "Onboarding")
+suporte = item("Suporte de notebook", "Padrão", "Onboarding")
+fone_onb = item("Fone", "Logitech H151", "Onboarding")
+fone_rep = item("Fone", "Logitech H151", "Reposição")
+
+regras.ajustar_estoque(mk235["id"], 2, 1, "compra chegou")
+regras.ajustar_estoque(suporte["id"], 2, 1)
+regras.ajustar_estoque(fone_rep["id"], 1, 2)
+confere(item("Fone", "Logitech H151", "Reposição")["abaixo_minimo"] == 1, "fone da Reposição abaixo do mínimo")
+deve_dar_erro(regras.ajustar_estoque, "ajuste sem mudança avisa", fone_rep["id"], 1, 2)
+deve_dar_erro(regras.ajustar_estoque, "não aceita quantidade negativa", fone_rep["id"], -1, 2)
+
+# Kit com fone faltando: nada pode ser baixado
+deve_dar_erro(regras.montar_kit, "kit sem fone na caixa é recusado", ana["id"], "Logitech MK235")
+confere(item("Combo teclado+mouse", "Logitech MK235", "Onboarding")["quantidade"] == 2
+        and item("Suporte de notebook", "Padrão", "Onboarding")["quantidade"] == 2,
+        "kit recusado não baixou nada (tudo ou nada)")
+
+regras.ajustar_estoque(fone_onb["id"], 1, 0)
+regras.montar_kit(ana["id"], "Logitech MK235", chamado_jira="sdat-10")
+confere(item("Combo teclado+mouse", "Logitech MK235", "Onboarding")["quantidade"] == 1
+        and item("Suporte de notebook", "Padrão", "Onboarding")["quantidade"] == 1
+        and item("Fone", "Logitech H151", "Onboarding")["quantidade"] == 0,
+        "kit baixou 1 combo, 1 suporte e 1 fone")
+deve_dar_erro(regras.montar_kit, "kit com combo Lenovo sem estoque é recusado", ana["id"], "Lenovo Gen2")
+deve_dar_erro(regras.montar_kit, "kit não vai para pessoa desligada", bruno["id"], "Logitech MK235")
+deve_dar_erro(regras.montar_kit, "chamado Jira inválido é recusado", ana["id"], "Logitech MK235",
+              chamado_jira="123")
+confere(regras.listar_movimentacoes(ana["id"])[0]["chamado_jira"] == "SDAT-10",
+        "chamado Jira salvo em maiúsculas")
+
+# Kit sem suporte e sem fone (caixinhas desmarcadas): baixa só o combo
+regras.montar_kit(ana["id"], "Logitech MK235", itens_fixos=[])
+confere(item("Combo teclado+mouse", "Logitech MK235", "Onboarding")["quantidade"] == 0
+        and item("Suporte de notebook", "Padrão", "Onboarding")["quantidade"] == 1,
+        "kit com caixinhas desmarcadas baixa só o combo")
+confere(regras.listar_movimentacoes(ana["id"])[0]["observacao"]
+        == "Kit de onboarding (sem Suporte de notebook, Fone)",
+        "observação diz o que ficou fora do kit")
+try:
+    regras.montar_kit(ana["id"], "Lenovo Gen2")
+    mensagem = ""
+except regras.ErroRegra as erro:
+    mensagem = str(erro)
+confere("escolha outro combo" in mensagem and "desmarque a caixinha" in mensagem,
+        "mensagem do kit explica o que fazer")
+
+deve_dar_erro(regras.entregar_periferico, "entrega maior que o estoque é recusada",
+              fone_rep["id"], ana["id"], 2)
+regras.entregar_periferico(fone_rep["id"], ana["id"], 1, "", "fone quebrou")
+confere(item("Fone", "Logitech H151", "Reposição")["quantidade"] == 0, "entrega baixou o estoque")
+
+tem = {(i["tipo"], i["modelo"]): i["quantidade"] for i in regras.itens_da_pessoa(ana["id"])}
+confere(tem == {("Combo teclado+mouse", "Logitech MK235"): 2, ("Suporte de notebook", "Padrão"): 1,
+                ("Fone", "Logitech H151"): 2}, "itens da Ana: 2 combos, 1 suporte e 2 fones")
+
+regras.devolver_periferico(ana["id"], "Fone", "Logitech H151", 1, "Descarte", "", "quebrado")
+confere(item("Fone", "Logitech H151", "Reposição")["quantidade"] == 0, "descarte não repõe o estoque")
+regras.devolver_periferico(ana["id"], "Fone", "Logitech H151", 1, "Reposição")
+confere(item("Fone", "Logitech H151", "Reposição")["quantidade"] == 1, "devolução na Reposição repõe o estoque")
+deve_dar_erro(regras.devolver_periferico, "não devolve mais do que a pessoa tem",
+              ana["id"], "Fone", "Logitech H151", 1, "Reposição")
+tem = {(i["tipo"], i["modelo"]) for i in regras.itens_da_pessoa(ana["id"])}
+confere(("Fone", "Logitech H151") not in tem, "fone sumiu dos itens da Ana")
+
+regras.cadastrar_periferico("Mouse", "Logitech M90", "Reposição", 3)
+deve_dar_erro(regras.cadastrar_periferico, "não cadastra item repetido na mesma caixa",
+              "Mouse", "Logitech M90", "Reposição")
+
+try:
+    with db.transacao() as conexao:
+        conexao.execute("DELETE FROM movimentacoes")
+    apagou = True
+except Exception:
+    apagou = False
+confere(not apagou, "o banco recusa apagar movimentações")
+
+# =============================================================================
 print("\nTelas (abre cada uma e procura erros)")
 from streamlit.testing.v1 import AppTest  # noqa: E402
 

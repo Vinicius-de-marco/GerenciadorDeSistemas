@@ -30,19 +30,19 @@ else:
     st.info("Nenhuma pessoa encontrada.")
 
 st.divider()
-aba_cadastrar, aba_editar = st.tabs(["➕ Cadastrar", "✏️ Editar / desligar"])
+aba_cadastrar, aba_editar = ui.abas(["➕ Cadastrar", "✏️ Editar / desligar"], "abas_pessoas")
 
 # ---------------------------------------------------------------- Cadastrar
 with aba_cadastrar:
-    # clear_on_submit limpa os campos depois de salvar
-    with st.form("form_cadastrar_pessoa", clear_on_submit=True):
+    # Se der erro, o que foi digitado continua; só limpa depois de cadastrar
+    with ui.formulario("form_cadastrar_pessoa"):
         nome = st.text_input("Nome *")
         email = st.text_input("E-mail *")
         area = st.text_input("Área")
         if st.form_submit_button("Cadastrar", type="primary"):
             try:
                 regras.cadastrar_pessoa(nome, email, area)
-                ui.sucesso_e_recarregar(f"{nome.strip()} cadastrado(a)!")
+                ui.sucesso_e_recarregar(f"{nome.strip()} cadastrado(a)!", limpar="form_cadastrar_pessoa")
             except regras.ErroRegra as erro:
                 st.error(str(erro))
 

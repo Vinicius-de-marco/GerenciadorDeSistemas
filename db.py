@@ -34,6 +34,14 @@ PERIFERICOS_INICIAIS = [
     ("Fone", "Logitech H151"),
 ]
 
+# Kit de onboarding: o combo é escolhido na hora (qualquer item deste tipo na caixa
+# Onboarding); os itens fixos abaixo vão sempre junto, 1 de cada.
+TIPO_COMBO = "Combo teclado+mouse"
+KIT_ITENS_FIXOS = [
+    ("Suporte de notebook", "Padrão"),
+    ("Fone", "Logitech H151"),
+]
+
 # Comandos SQL que criam as tabelas.
 # "IF NOT EXISTS" faz com que rodar de novo não apague nada.
 SQL_TABELAS = """
@@ -81,7 +89,10 @@ CREATE TABLE IF NOT EXISTS perifericos (
 
 -- Movimentações de periféricos: entregas, devoluções, descartes e ajustes.
 -- Também só recebe INSERT.
--- quantidade é sempre positiva; o "tipo" diz se saiu ou entrou no estoque.
+-- tipo onboarding/reposicao = saiu da caixa para a pessoa
+-- tipo devolucao            = voltou da pessoa para a caixa
+-- tipo descarte             = a pessoa devolveu, mas foi para o lixo (não volta ao estoque)
+-- tipo ajuste               = contagem da caixa; quantidade é a diferença (+ ou -)
 CREATE TABLE IF NOT EXISTS movimentacoes (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     data_hora      TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),

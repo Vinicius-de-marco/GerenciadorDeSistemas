@@ -10,6 +10,7 @@ as funções levantam ErroRegra com uma mensagem em português,
 que a tela mostra para o usuário.
 """
 
+import re
 import sqlite3
 
 import db
@@ -270,3 +271,261 @@ def historico_do_notebook(notebook_id):
                 ORDER BY id DESC""",
             (notebook_id,),
         )]
+
+
+# =============================================================================
+# PERIFÉRICOS
+# =============================================================================
+
+def _validar_jira(chamado):
+    """Aceita vazio ou algo como SDAT-123 (deixa em maiúsculas)."""
+    chamado = _limpar(chamado)
+    if chamado is None:
+        return None
+    chamado = chamado.upper()
+    if not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", chamado):
+        raise ErroRegra(f"Chamado '{chamado}' inválido. Use o formato SDAT-123.")
+    return chamado
+
+
+def _pessoa_ativa(conexao, pessoa_id):
+    pessoa = conexao.execute("SELECT nome, status FROM pessoas WHERE id = ?",
+                             (pessoa_id,)).fetchone()
+    if pessoa is None:
+        raise ErroRegra("Pessoa não encontrada.")
+    if pessoa["status"] != "Ativo":
+        raise ErroRegra(f"{pessoa['nome']} está desligado(a).")
+    return pessoa
+
+
+def _id_periferico(conexao, tipo, modelo, caixa):
+    """Acha o id do item (tipo, modelo) numa caixa; se não existir, cria com quantidade 0."""
+    linha = conexao.execute(
+        "SELECT id FROM perifericos WHERE tipo = ? AND modelo = ? AND caixa = ?",
+        (tipo, modelo, caixa),
+    ).fetchone()
+    if linha:
+        return linha["id"]
+    return conexao.execute(
+        "INSERT INTO perifericos (tipo, modelo, caixa) VALUES (?, ?, ?)",
+        (tipo, modelo, caixa),
+    ).lastrowid
+
+
+def _registrar_movimentacao(conexao, periferico_id, pessoa_id, quantidade, tipo,
+                            chamado_jira=None, observacao=None):
+    conexao.execute(
+        """INSERT INTO movimentacoes
+               (periferico_id, pessoa_id, quantidade, tipo, chamado_jira, observacao)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (periferico_id, pessoa_id, quantidade, tipo, chamado_jira, _limpar(observacao)),
+    )
+
+
+def _baixar_estoque(conexao, periferico_id, quantidade):
+    """Tira 'quantidade' da caixa. Só funciona se tiver o suficiente."""
+    cursor = conexao.execute(
+        "UPDATE perifericos SET quantidade = quantidade - ? WHERE id = ? AND quantidade >= ?",
+        (quantidade, periferico_id, quantidade),
+    )
+    if cursor.rowcount == 0:  # nenhuma linha alterada = não tinha estoque suficiente
+        item = conexao.execute("SELECT * FROM perifericos WHERE id = ?", (periferico_id,)).fetchone()
+        if item is None:
+            raise ErroRegra("Item não encontrado.")
+        raise ErroRegra(f"Estoque insuficiente de {item['tipo']} {item['modelo']} "
+                        f"na caixa {item['caixa']} (tem {item['quantidade']}).")
+
+
+def listar_perifericos(caixa=None):
+    """Estoque das caixas, com a coluna abaixo_minimo (1 = sim, 0 = não)."""
+    sql = """SELECT *, (quantidade < quantidade_minima) AS abaixo_minimo
+               FROM perifericos"""
+    parametros = []
+    if caixa:
+        sql += " WHERE caixa = ?"
+        parametros.append(caixa)
+    sql += " ORDER BY caixa, tipo, modelo"
+    with db.transacao() as conexao:
+        return [dict(linha) for linha in conexao.execute(sql, parametros)]
+
+
+def cadastrar_periferico(tipo, modelo, caixa, quantidade_minima=0):
+    """Cria um item novo numa caixa (começa com quantidade 0; depois use ajustar_estoque)."""
+    tipo, modelo = _limpar(tipo), _limpar(modelo)
+    if not tipo or not modelo:
+        raise ErroRegra("Informe o tipo e o modelo.")
+    if caixa not in db.CAIXAS:
+        raise ErroRegra("Caixa inválida.")
+    try:
+        with db.transacao() as conexao:
+            conexao.execute(
+                "INSERT INTO perifericos (tipo, modelo, caixa, quantidade_minima) VALUES (?, ?, ?, ?)",
+                (tipo, modelo, caixa, int(quantidade_minima)),
+            )
+    except sqlite3.IntegrityError:
+        raise ErroRegra(f"{tipo} {modelo} já existe na caixa {caixa}.")
+
+
+def ajustar_estoque(periferico_id, nova_quantidade, quantidade_minima, observacao=None):
+    """Corrige a quantidade depois de contar a caixa e/ou muda o mínimo.
+
+    A diferença da quantidade fica registrada como movimentação 'ajuste'.
+    """
+    nova_quantidade, quantidade_minima = int(nova_quantidade), int(quantidade_minima)
+    if nova_quantidade < 0 or quantidade_minima < 0:
+        raise ErroRegra("Quantidades não podem ser negativas.")
+    with db.transacao() as conexao:
+        item = conexao.execute("SELECT * FROM perifericos WHERE id = ?", (periferico_id,)).fetchone()
+        if item is None:
+            raise ErroRegra("Item não encontrado.")
+        diferenca = nova_quantidade - item["quantidade"]
+        if diferenca == 0 and quantidade_minima == item["quantidade_minima"]:
+            raise ErroRegra("Nada foi alterado.")
+        conexao.execute(
+            "UPDATE perifericos SET quantidade = ?, quantidade_minima = ? WHERE id = ?",
+            (nova_quantidade, quantidade_minima, periferico_id),
+        )
+        if diferenca != 0:
+            _registrar_movimentacao(conexao, periferico_id, None, diferenca, "ajuste",
+                                    observacao=observacao)
+
+
+def entregar_periferico(periferico_id, pessoa_id, quantidade, chamado_jira=None, observacao=None):
+    """Entrega um item avulso: baixa da caixa e registra na pessoa.
+
+    O tipo da movimentação vem da caixa: Onboarding -> 'onboarding', Reposição -> 'reposicao'.
+    """
+    quantidade = int(quantidade)
+    if quantidade <= 0:
+        raise ErroRegra("A quantidade deve ser maior que zero.")
+    chamado_jira = _validar_jira(chamado_jira)
+    with db.transacao() as conexao:
+        _pessoa_ativa(conexao, pessoa_id)
+        item = conexao.execute("SELECT caixa FROM perifericos WHERE id = ?", (periferico_id,)).fetchone()
+        if item is None:
+            raise ErroRegra("Item não encontrado.")
+        tipo = "onboarding" if item["caixa"] == "Onboarding" else "reposicao"
+        _baixar_estoque(conexao, periferico_id, quantidade)
+        _registrar_movimentacao(conexao, periferico_id, pessoa_id, quantidade, tipo,
+                                chamado_jira, observacao)
+
+
+def montar_kit(pessoa_id, modelo_combo, itens_fixos=None, chamado_jira=None, observacao=None):
+    """Kit de onboarding, da caixa Onboarding: 1 combo (modelo escolhido) + itens fixos.
+
+    itens_fixos: quais itens de db.KIT_ITENS_FIXOS vão junto (ex.: só o fone).
+                 None = todos. Assim dá para enviar o kit sem o suporte, se acabou.
+    Tudo ou nada: se faltar qualquer item, nada é baixado e a mensagem diz o que falta.
+    """
+    chamado_jira = _validar_jira(chamado_jira)
+    if itens_fixos is None:
+        itens_fixos = db.KIT_ITENS_FIXOS
+    itens = [(db.TIPO_COMBO, modelo_combo)] + list(itens_fixos)
+
+    # Observação automática diz o que ficou de fora (ex.: "Kit de onboarding (sem Fone)")
+    fora = [tipo for tipo, modelo in db.KIT_ITENS_FIXOS if (tipo, modelo) not in itens_fixos]
+    obs_kit = "Kit de onboarding" + (f" (sem {', '.join(fora)})" if fora else "")
+    observacao = f"{obs_kit} · {observacao.strip()}" if _limpar(observacao) else obs_kit
+
+    with db.transacao() as conexao:
+        _pessoa_ativa(conexao, pessoa_id)
+        # 1) Confere tudo antes de mexer em qualquer coisa
+        falta_combo, faltando, ids = False, [], []
+        for tipo, modelo in itens:
+            item = conexao.execute(
+                """SELECT id, quantidade FROM perifericos
+                    WHERE tipo = ? AND modelo = ? AND caixa = 'Onboarding'""",
+                (tipo, modelo),
+            ).fetchone()
+            if item is None or item["quantidade"] < 1:
+                if tipo == db.TIPO_COMBO:
+                    falta_combo = True
+                else:
+                    faltando.append(f"{tipo} {modelo}")
+            else:
+                ids.append(item["id"])
+        if falta_combo or faltando:
+            avisos = ["Kit não montado, nada foi baixado."]
+            if falta_combo:
+                avisos.append(f"Não há combo {modelo_combo} na caixa Onboarding: escolha outro combo.")
+            if faltando:
+                avisos.append(f"Falta na caixa Onboarding: {', '.join(faltando)}. "
+                              "Se realmente não tiver, desmarque a caixinha desse item "
+                              "e monte o kit sem ele.")
+            raise ErroRegra(" ".join(avisos))
+        # 2) Baixa 1 de cada e registra
+        for periferico_id in ids:
+            _baixar_estoque(conexao, periferico_id, 1)
+            _registrar_movimentacao(conexao, periferico_id, pessoa_id, 1, "onboarding",
+                                    chamado_jira, observacao)
+
+
+def itens_da_pessoa(pessoa_id):
+    """O que a pessoa tem agora: entregas − devoluções/descartes, por tipo e modelo."""
+    with db.transacao() as conexao:
+        return [dict(linha) for linha in conexao.execute(
+            # Entregas somam, devoluções/descartes subtraem; só mostra o que sobrou (> 0)
+            """SELECT tipo, modelo, quantidade FROM (
+                   SELECT pe.tipo, pe.modelo,
+                          SUM(CASE WHEN m.tipo IN ('onboarding', 'reposicao') THEN m.quantidade
+                                   ELSE -m.quantidade END) AS quantidade
+                     FROM movimentacoes m
+                     JOIN perifericos pe ON pe.id = m.periferico_id
+                    WHERE m.pessoa_id = ?
+                      AND m.tipo IN ('onboarding', 'reposicao', 'devolucao', 'descarte')
+                    GROUP BY pe.tipo, pe.modelo
+               )
+               WHERE quantidade > 0
+               ORDER BY tipo, modelo""",
+            (pessoa_id,),
+        )]
+
+
+def devolver_periferico(pessoa_id, tipo, modelo, quantidade, destino,
+                        chamado_jira=None, observacao=None):
+    """A pessoa devolve um item.
+
+    destino: "Reposição" ou "Onboarding" (volta para essa caixa) ou "Descarte" (não volta).
+    Pessoas desligadas também podem devolver.
+    """
+    quantidade = int(quantidade)
+    if quantidade <= 0:
+        raise ErroRegra("A quantidade deve ser maior que zero.")
+    if destino not in db.CAIXAS + ["Descarte"]:
+        raise ErroRegra("Destino inválido.")
+    chamado_jira = _validar_jira(chamado_jira)
+
+    tem = next((i["quantidade"] for i in itens_da_pessoa(pessoa_id)
+                if i["tipo"] == tipo and i["modelo"] == modelo), 0)
+    if quantidade > tem:
+        raise ErroRegra(f"A pessoa só tem {tem} de {tipo} {modelo}.")
+
+    with db.transacao() as conexao:
+        if destino == "Descarte":
+            # Não mexe no estoque; a movimentação fica ligada ao item da caixa Reposição
+            periferico_id = _id_periferico(conexao, tipo, modelo, "Reposição")
+            _registrar_movimentacao(conexao, periferico_id, pessoa_id, quantidade, "descarte",
+                                    chamado_jira, observacao)
+        else:
+            periferico_id = _id_periferico(conexao, tipo, modelo, destino)
+            conexao.execute("UPDATE perifericos SET quantidade = quantidade + ? WHERE id = ?",
+                            (quantidade, periferico_id))
+            _registrar_movimentacao(conexao, periferico_id, pessoa_id, quantidade, "devolucao",
+                                    chamado_jira, observacao)
+
+
+def listar_movimentacoes(pessoa_id=None, limite=200):
+    """Últimas movimentações de periféricos (todas, ou só de uma pessoa)."""
+    sql = """SELECT m.data_hora, m.tipo, pe.tipo AS item, pe.modelo, pe.caixa,
+                    m.quantidade, p.nome AS pessoa, m.chamado_jira, m.observacao
+               FROM movimentacoes m
+               JOIN perifericos pe ON pe.id = m.periferico_id
+               LEFT JOIN pessoas p ON p.id = m.pessoa_id"""
+    parametros = []
+    if pessoa_id is not None:
+        sql += " WHERE m.pessoa_id = ?"
+        parametros.append(pessoa_id)
+    sql += " ORDER BY m.id DESC LIMIT ?"
+    parametros.append(limite)
+    with db.transacao() as conexao:
+        return [dict(linha) for linha in conexao.execute(sql, parametros)]

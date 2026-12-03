@@ -45,8 +45,9 @@ else:
     st.info("Nenhum notebook encontrado.")
 
 st.divider()
-aba_acoes, aba_cadastrar, aba_editar, aba_historico = st.tabs(
-    ["🔄 Atribuir / devolver / status", "➕ Cadastrar", "✏️ Editar", "📜 Histórico"]
+aba_acoes, aba_cadastrar, aba_editar, aba_historico = ui.abas(
+    ["🔄 Atribuir / devolver / status", "➕ Cadastrar", "✏️ Editar", "📜 Histórico"],
+    "abas_notebooks",
 )
 
 # Lista completa (sem filtros) para as caixas de seleção das abas
@@ -80,7 +81,7 @@ with aba_acoes:
                     st.info("Cadastre pessoas ativas na tela Pessoas para poder atribuir.")
                 else:
                     pessoas = {p["id"]: p for p in ativos}
-                    with st.form(f"form_atribuir_{notebook_id}", clear_on_submit=True):
+                    with ui.formulario(f"form_atribuir_{notebook_id}"):
                         st.subheader("Atribuir para pessoa")
                         pessoa_id = st.selectbox("Pessoa", list(pessoas),
                                                  format_func=lambda i: ui.rotulo_pessoa(pessoas[i]))
@@ -89,12 +90,13 @@ with aba_acoes:
                             try:
                                 regras.atribuir_notebook(notebook_id, pessoa_id, observacao)
                                 ui.sucesso_e_recarregar(
-                                    f"Notebook atribuído para {pessoas[pessoa_id]['nome']}!")
+                                    f"Notebook atribuído para {pessoas[pessoa_id]['nome']}!",
+                                    limpar=f"form_atribuir_{notebook_id}")
                             except regras.ErroRegra as erro:
                                 st.error(str(erro))
 
             elif notebook["status"] == "Em uso":
-                with st.form(f"form_devolver_{notebook_id}", clear_on_submit=True):
+                with ui.formulario(f"form_devolver_{notebook_id}"):
                     st.subheader("Devolver")
                     st.caption("O notebook volta como Disponível. Se precisar de manutenção "
                                "ou doação, use 'Mudar status' depois.")
@@ -102,7 +104,8 @@ with aba_acoes:
                     if st.form_submit_button("Registrar devolução", type="primary"):
                         try:
                             regras.devolver_notebook(notebook_id, observacao)
-                            ui.sucesso_e_recarregar("Devolução registrada: notebook Disponível.")
+                            ui.sucesso_e_recarregar("Devolução registrada: notebook Disponível.",
+                                                    limpar=f"form_devolver_{notebook_id}")
                         except regras.ErroRegra as erro:
                             st.error(str(erro))
             else:
@@ -111,7 +114,7 @@ with aba_acoes:
         # Mudar status (qualquer um menos "Em uso", que precisa de pessoa)
         with coluna_direita:
             opcoes = [s for s in db.STATUS_NOTEBOOK if s not in ("Em uso", notebook["status"])]
-            with st.form(f"form_status_{notebook_id}", clear_on_submit=True):
+            with ui.formulario(f"form_status_{notebook_id}"):
                 st.subheader("Mudar status")
                 novo_status = st.selectbox(
                     "Novo status", opcoes,
@@ -124,13 +127,14 @@ with aba_acoes:
                 if st.form_submit_button("Mudar status"):
                     try:
                         regras.mudar_status(notebook_id, novo_status, observacao)
-                        ui.sucesso_e_recarregar(f"Status alterado para {novo_status}.")
+                        ui.sucesso_e_recarregar(f"Status alterado para {novo_status}.",
+                                                limpar=f"form_status_{notebook_id}")
                     except regras.ErroRegra as erro:
                         st.error(str(erro))
 
 # ---------------------------------------------------------------- Cadastrar
 with aba_cadastrar:
-    with st.form("form_cadastrar_notebook", clear_on_submit=True):
+    with ui.formulario("form_cadastrar_notebook"):
         coluna1, coluna2, coluna3 = st.columns(3)
         patrimonio = coluna1.text_input("Patrimônio *")
         serial = coluna2.text_input("Serial")
@@ -142,7 +146,8 @@ with aba_cadastrar:
         if st.form_submit_button("Cadastrar", type="primary"):
             try:
                 regras.cadastrar_notebook(patrimonio, serial, modelo, status, observacoes)
-                ui.sucesso_e_recarregar(f"Notebook {patrimonio.strip()} cadastrado!")
+                ui.sucesso_e_recarregar(f"Notebook {patrimonio.strip()} cadastrado!",
+                                        limpar="form_cadastrar_notebook")
             except regras.ErroRegra as erro:
                 st.error(str(erro))
 

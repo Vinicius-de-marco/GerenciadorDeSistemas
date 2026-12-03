@@ -23,8 +23,31 @@ def iniciar_pagina(titulo, icone="💻"):
         st.success(mensagem)
 
 
-def sucesso_e_recarregar(mensagem):
+def formulario(nome):
+    """Cria um st.form que NÃO se apaga quando dá erro.
+
+    Ele só volta vazio depois de um sucesso (veja sucesso_e_recarregar).
+    Truque: o nome real do formulário leva um número; trocar o número
+    faz o Streamlit desenhar um formulário novo, com os campos limpos.
+    """
+    numero = st.session_state.get(f"_formulario_{nome}", 0)
+    return st.form(f"{nome}_{numero}")
+
+
+def abas(nomes, chave):
+    """Abas que lembram qual estava aberta quando a página recarrega."""
+    return st.tabs(nomes, key=chave, on_change="rerun")
+
+
+def sucesso_e_recarregar(mensagem, limpar=None):
+    """Guarda a mensagem de sucesso e recarrega a página.
+
+    limpar: nome do formulario() que deve voltar vazio.
+    """
     st.session_state["mensagem_sucesso"] = mensagem
+    if limpar:
+        contador = f"_formulario_{limpar}"
+        st.session_state[contador] = st.session_state.get(contador, 0) + 1
     st.rerun()
 
 
@@ -37,6 +60,11 @@ def rotulo_notebook(notebook):
     """Texto usado nas caixas de seleção: 'PAT-001 · Dell 5420 (Disponível)'."""
     modelo = f" · {notebook['modelo']}" if notebook.get("modelo") else ""
     return f"{notebook['patrimonio']}{modelo} ({notebook['status']})"
+
+
+def rotulo_periferico(item):
+    """Texto usado nas caixas de seleção: 'Fone · Logitech H151 — Reposição (3 na caixa)'."""
+    return f"{item['tipo']} · {item['modelo']} — {item['caixa']} ({item['quantidade']} na caixa)"
 
 
 def rotulo_pessoa(pessoa):
